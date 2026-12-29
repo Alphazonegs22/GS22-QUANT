@@ -60,10 +60,13 @@
 <footer class="foot">GS22 QUANT · Research terminal. Live crypto data currently uses Binance public endpoints. News uses public GDELT search where available. Glassnode, CoinGlass, Bloomberg, LSEG, Kpler and Platts are shown as separate source connectors but are not connected without authorized API access/subscriptions. Investing.com is not scraped. Macro and commodity values remain unavailable until a licensed feed is configured. No orders are placed. Market data can be delayed, incomplete or unavailable.</footer>
 </main>
 <script>
-const $=id=>document.getElementById(id), API="https://fapi.binance.com", symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","DOGEUSDT"];let selected="BTCUSDT",interval="15m",candles=[],lastNews=[],lastPrices={},timer=null,seenAlerts=new Set();
+const $=id=>document.getElementById(id), API="https://fapi.binance.com",SPOT_API="https://api.binance.com", symbols=["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT","XRPUSDT","DOGEUSDT","XAUUSDT","XAGUSDT","CLUSDT","BZUSDT","NATGASUSDT"];let selected="BTCUSDT",interval="15m",candles=[],lastNews=[],lastPrices={},timer=null,seenAlerts=new Set();
 const providers=[["Glassnode","On-chain metrics · API key / plan required","https://glassnode.com"],["CoinGlass","Derivatives, OI and liquidation analytics · API key required","https://coinglass.com"],["Investing.com","Economic calendar and market coverage · no scraping","https://www.investing.com"],["Bloomberg","Terminal news and data · licensed entitlement","https://www.bloomberg.com/professional"],["LSEG Workspace","Workspace APIs · licensed entitlement","https://www.lseg.com/en/data-analytics/products/workspace"],["Kpler","Commodity flows and maritime data · licensed API","https://www.kpler.com"],["S&P Global / Platts","Commodity assessments · licensed API","https://www.spglobal.com/commodityinsights"]];
 const fmt=n=>Number(n).toLocaleString("en-US",{maximumFractionDigits:n>100?2:4}),short=n=>n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(1)+"M":fmt(n),pct=n=>(n>=0?"+":"")+n.toFixed(2)+"%";
-function sourceUI(){$("sourceList").innerHTML=providers.map(p=>'<div class="source"><div><b>'+p[0]+'</b><small>'+p[1]+'</small><small class="amber">NOT CONNECTED · NO LIVE DATA INGESTION</small></div><a class="badge off" href="'+p[2]+'" target="_blank" rel="noopener">OPEN SITE</a></div>').join("")}
+function sourceUI(){
+ const rows=[["Binance public market data","LIVE · REST + WebSocket","green","https://www.binance.com"],["TradingView macro charts","EMBEDDED · third-party chart widgets","green","https://www.tradingview.com/widget/"],["GDELT global news","PUBLIC NEWS DISCOVERY","green","https://www.gdeltproject.org/"],...providers.map((p,i)=>[p[0],i===2?"WEBSITE LINK · NO OFFICIAL PUBLIC API USED":"LICENSE / API ACCESS REQUIRED","amber",p[2]])];
+ $("sourceList").innerHTML=rows.map(p=>'<div class="source"><div><b>'+p[0]+'</b><small class="'+p[2]+'">'+p[1]+'</small></div><a class="badge off" href="'+p[3]+'" target="_blank" rel="noopener">OPEN</a></div>').join("");
+}
 function universeUI(){$("universe").innerHTML=[["Crypto futures","LIVE · Binance"],["On-chain","CONNECTOR REQUIRED"],["Derivatives","PARTIAL · Binance"],["Macro rates","CONNECTOR REQUIRED"],["Energy & metals","CONNECTOR REQUIRED"],["Shipping & physical flows","CONNECTOR REQUIRED"]].map((x,i)=>'<div class="item"><b>'+x[0]+'</b><small>'+x[1]+'</small></div>').join("")}
 function alertMsg(title,detail,key){if(seenAlerts.has(key))return;seenAlerts.add(key);const el=$("alertFeed");if(el.querySelector(".muted"))el.innerHTML="";const div=document.createElement("div");div.className="item";div.innerHTML="<b>"+title+"</b><small>"+detail+" · "+new Date().toLocaleTimeString()+"</small>";el.prepend(div);while(el.children.length>8)el.lastChild.remove();if(Notification.permission==="granted")new Notification("GS22 QUANT · "+title,{body:detail})}
 async function getJSON(url){const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);return r.json()}
@@ -71,43 +74,11 @@ async function getJSON(url){const r=await fetch(url,{cache:"no-store"});if(!r.ok
 let liveSocket=null;
 function connectLiveSocket(){
  if(liveSocket){liveSocket.close();liveSocket=null}
- const streams=selected.toLowerCase()+"@kline_"+interval+"/"+selected.toLowerCase()+"@markPrice@1s";
- liveSocket=new WebSocket("wss://fstream.binance.com/stream?streams="+streams);
+ const spot=selected==="XAUTUSDT",streams=selected.toLowerCase()+"@kline_"+interval+(spot?"":"/"+selected.toLowerCase()+"@markPrice@1s");
+ liveSocket=new WebSocket((spot?"wss://stream.binance.com:9443/stream?streams=":"wss://fstream.binance.com/stream?streams=")+streams);
  liveSocket.onopen=()=>{$("marketStatus").textContent="BINANCE STREAM LIVE";$("marketLed").style.background="var(--green)"};
- liveSocket.onmessage=e=>{
-  try{
-   const msg=JSON.parse(e.data),d=msg.data;
-   if(d.k){
-    const k=d.k,b={t:k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,qv:+k.q,taker:+k.Q,closeTime:k.T};
-    const ix=candles.findIndex(x=>x.t===b.t);
-    if(ix>=0)candles[ix]=b;else{candles.push(b);if(candles.length>100)candles.shift()}
-    drawChart();renderForecast();
-    $("chartInfo").textContent=selected+" · "+interval.toUpperCase()+" · LIVE candle · "+new Date(d.E).toLocaleTimeString();
-   }
-   if(d.p){$("assetPrice").textContent="$"+fmt(+d.p);$("assetFeed").textContent="Binance live mark-price stream"}
-  }catch(err){}
- };
- liveSocket.onerror=()=>{$("assetFeed").textContent="Stream unavailable · REST fallback"};
-}
-async function loadTickers(){const all=await getJSON(API+"/fapi/v1/ticker/24hr"),map=new Map(all.map(x=>[x.symbol,x]));const btc=map.get("BTCUSDT"),eth=map.get("ETHUSDT");if(!btc||!eth)throw Error("Core contracts missing");$("btcPrice").textContent="$"+fmt(btc.lastPrice);$("ethPrice").textContent="$"+fmt(eth.lastPrice);$("btcMove").textContent=pct(+btc.priceChangePercent)+" · 24H";$("ethMove").textContent=pct(+eth.priceChangePercent)+" · 24H";$("btcMove").className=+btc.priceChangePercent>=0?"green":"red";$("ethMove").className=+eth.priceChangePercent>=0?"green":"red";$("btcVol").textContent="$"+short(+btc.quoteVolume);$("marketStatus").textContent="BINANCE LIVE";$("marketLed").style.background="var(--green)";$("qExchange").textContent="LIVE";$("qExchange").className="green";$("lastRefresh").textContent=new Date().toLocaleTimeString();$("ticker").innerHTML=symbols.map(s=>{const x=map.get(s);return x?'<span class="tick"><b>'+s.replace("USDT","")+'</b>$'+fmt(x.lastPrice)+' <span class="'+(+x.priceChangePercent>=0?"green":"red")+'">'+pct(+x.priceChangePercent)+'</span></span>':""}).join("");$("marketTable").innerHTML=symbols.map(s=>map.get(s)).filter(Boolean).map(x=>'<tr><td><b>'+x.symbol.replace("USDT","")+'</b> / USDT PERP</td><td class="right">$'+fmt(x.lastPrice)+'</td><td class="right '+(+x.priceChangePercent>=0?"green":"red")+'">'+pct(+x.priceChangePercent)+'</td><td class="right">$'+short(+x.quoteVolume)+'</td><td class="right">'+(lastPrices[x.symbol+"oi"]||"—")+'</td></tr>').join("");for(const s of symbols){const x=map.get(s);if(!x)continue;const move=+x.priceChangePercent,th=+$("priceThreshold").value;if(Math.abs(move)>=th)alertMsg("Price movement · "+s,pct(move)+" in 24h","price:"+s+":"+Math.sign(move)+":"+Math.floor(Math.abs(move)/th))}lastPrices=Object.fromEntries(symbols.map(s=>[s,map.get(s)]).filter(x=>x[1]));const active=map.get(selected);if(active){$("assetPrice").textContent="$"+fmt(active.lastPrice);$("assetChange").textContent=pct(+active.priceChangePercent)+" · 24H change · Volume $"+short(+active.quoteVolume);$("assetChange").className="change "+(+active.priceChangePercent>=0?"green":"red")}await loadDerivatives();await loadCandles();await loadMtf()}
-async function loadDerivatives(){try{const [oi,fr,depth,agg]=await Promise.all([getJSON(API+"/fapi/v1/openInterest?symbol="+selected),getJSON(API+"/fapi/v1/premiumIndex?symbol="+selected),getJSON(API+"/fapi/v1/depth?symbol="+selected+"&limit=20"),getJSON(API+"/fapi/v1/aggTrades?symbol="+selected+"&limit=100")]);$("oiVal").textContent=short(+oi.openInterest);$("ethOi").textContent=selected==="ETHUSDT"?short(+oi.openInterest):"See selected";$("fundVal").textContent=(+fr.lastFundingRate*100).toFixed(4)+"%";$("btcFunding").textContent=(+fr.lastFundingRate*100).toFixed(4)+"%";const bid=depth.bids.reduce((a,x)=>a+(+x[0])*(+x[1]),0),ask=depth.asks.reduce((a,x)=>a+(+x[0])*(+x[1]),0),imb=(bid-ask)/(bid+ask||1)*100;$("depthVal").textContent=pct(imb);$("takerVal").textContent=agg.filter(x=>!x.m).length+" buy / "+agg.filter(x=>x.m).length+" sell";if(Math.abs(imb)>=+$("liqThreshold").value)alertMsg("Liquidity imbalance · "+selected,pct(imb)+" visible top-20 order-book skew","liq:"+selected+":"+Math.sign(imb)+":"+Math.floor(Math.abs(imb)/+$("liqThreshold").value));lastPrices[selected+"oi"]=short(+oi.openInterest);if(Math.abs(+fr.lastFundingRate*100)>=+$("fundThreshold").value)alertMsg("Funding anomaly · "+selected,(+fr.lastFundingRate*100).toFixed(4)+"%","fund:"+selected+":"+Math.sign(+fr.lastFundingRate));$("analysis").textContent="Observed funding is "+(+fr.lastFundingRate*100).toFixed(4)+"%. Visible top-20 order-book notional imbalance is "+pct(imb)+". Recent aggregate trades show "+agg.length+" prints. This is descriptive public exchange data, not proof of institutional positioning or a calibrated directional forecast."}catch(e){$("oiVal").textContent="Unavailable";$("fundVal").textContent="Unavailable";$("depthVal").textContent="Unavailable";$("takerVal").textContent="Unavailable";$("analysis").textContent="Derivatives endpoint unavailable: "+e.message}}
-
-function analyzeBars(bars){
- const closed=bars.length>2?bars.slice(0,-1):bars;
- if(closed.length<15)return {state:"WAIT",bias:50,move:0,volRatio:1,atr:0,reason:"Need more completed candles."};
- const recent=closed.slice(-6),first=recent[0],last=recent[recent.length-1];
- const move=(last.c/first.o-1)*100,prior=closed.slice(-12,-6);
- const newer=recent.slice(-3),hh=Math.max(...newer.map(x=>x.h))>Math.max(...prior.map(x=>x.h));
- const hl=Math.min(...newer.map(x=>x.l))>Math.min(...prior.map(x=>x.l));
- const lh=Math.max(...newer.map(x=>x.h))<Math.max(...prior.map(x=>x.h));
- const ll=Math.min(...newer.map(x=>x.l))<Math.min(...prior.map(x=>x.l));
- const sample=closed.slice(-15),atr=sample.reduce((v,x)=>v+x.h-x.l,0)/sample.length/last.c*100;
- const vols=closed.slice(-11,-1),volAvg=vols.reduce((v,x)=>v+x.v,0)/Math.max(1,vols.length),volRatio=last.v/(volAvg||1);
- const closePos=(last.c-last.l)/Math.max(1e-12,last.h-last.l),takerRatio=last.qv?last.taker/last.qv:.5;
- let score=Math.max(-1,Math.min(1,move/Math.max(.01,atr*2)))*32+(hh&&hl?16:lh&&ll?-16:0)+(closePos-.5)*28+(takerRatio-.5)*35*(Math.min(1.5,volRatio)/1.5);
- score=Math.max(-45,Math.min(45,score));
- const state=score>12?"BULLISH":score< -12?"BEARISH":"SIDEWAYS",bias=Math.round(50+score);
- return {state,bias,move,volRatio,atr,reason:"6-candle momentum "+pct(move)+"; "+(hh&&hl?"higher highs & higher lows":lh&&ll?"lower highs & lower lows":"mixed swing structure")+"; volume "+volRatio.toFixed(2)+"x average; taker-buy share "+(takerRatio*100).toFixed(0)+"%."};
+ liveSocket.onmessage=e=>{try{const msg=JSON.parse(e.data),d=msg.data;if(d.k){const k=d.k,b={t:k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,qv:+(k.q||0),taker:+(k.Q||0),closeTime:k.T};const ix=candles.findIndex(x=>x.t===b.t);if(ix>=0)candles[ix]=b;else{candles.push(b);if(candles.length>100)candles.shift()}drawChart();renderForecast();$("chartInfo").textContent=selected+" · "+interval.toUpperCase()+" · LIVE candle · "+new Date(d.E).toLocaleTimeString();if(spot)$("assetPrice").textContent="$"+fmt(b.c)}if(d.p){$("assetPrice").textContent="$"+fmt(+d.p);$("assetFeed").textContent="Binance live mark-price stream"}}catch(err){}};
+ liveSocket.onerror=()=>{$("assetFeed").textContent="WebSocket unavailable · REST fallback"};
 }
 function renderForecast(){
  if(!candles.length)return;
@@ -125,20 +96,17 @@ function renderForecast(){
 async function loadMtf(){
  const specs=[["3m","3M"],["15m","15M"],["1h","1H"],["1d","1D"],["1w","1W"]];
  try{
-  const rows=await Promise.all(specs.map(async x=>[x,await getJSON(API+"/fapi/v1/klines?symbol="+selected+"&interval="+x[0]+"&limit=60")]));
-  $("mtfTable").innerHTML=rows.map(([spec,data])=>{
-   const bars=data.map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],qv:+k[7],taker:+k[10]})),z=analyzeBars(bars);
-   return "<tr><td><b>"+spec[1]+"</b></td><td class='"+(z.state==="BULLISH"?"green":z.state==="BEARISH"?"red":"amber")+"'>"+z.state+"</td><td class='right'>"+pct(z.move)+"</td><td class='right'>"+z.bias+"/100</td><td class='right'>"+(z.volRatio>=1?"Above avg":"Below avg")+"</td></tr>";
-  }).join("");
+  const base=selected==="XAUTUSDT"?SPOT_API:API,path=selected==="XAUTUSDT"?"/api/v3/klines":"/fapi/v1/klines";
+  const rows=await Promise.all(specs.map(async x=>[x,await getJSON(base+path+"?symbol="+selected+"&interval="+x[0]+"&limit=60")]));
+  $("mtfTable").innerHTML=rows.map(([spec,data])=>{const bars=data.map(k=>({o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],qv:+k[7],taker:+k[10]})),z=analyzeBars(bars);return "<tr><td><b>"+spec[1]+"</b></td><td class='"+(z.state==="BULLISH"?"green":z.state==="BEARISH"?"red":"amber")+"'>"+z.state+"</td><td class='right'>"+pct(z.move)+"</td><td class='right'>"+z.bias+"/100</td><td class='right'>"+(z.volRatio>=1?"Above avg":"Below avg")+"</td></tr>"}).join("");
  }catch(e){$("mtfTable").innerHTML="<tr><td colspan='5' class='muted'>Timeframe feed unavailable: "+e.message+"</td></tr>"}
 }
-
 async function loadCandles(){
  try{
-  const rows=await getJSON(API+"/fapi/v1/klines?symbol="+selected+"&interval="+interval+"&limit=100");
+  const base=selected==="XAUTUSDT"?SPOT_API:API,path=selected==="XAUTUSDT"?"/api/v3/klines":"/fapi/v1/klines";
+  const rows=await getJSON(base+path+"?symbol="+selected+"&interval="+interval+"&limit=100");
   candles=rows.map(x=>({t:x[0],o:+x[1],h:+x[2],l:+x[3],c:+x[4],v:+x[5],qv:+x[7],taker:+x[10],closeTime:x[6]}));
-  drawChart();renderForecast();
-  $("chartInfo").textContent=selected+" · "+interval.toUpperCase()+" · "+candles.length+" candles · REST "+new Date().toLocaleTimeString();
+  drawChart();renderForecast();$("chartInfo").textContent=selected+" · "+interval.toUpperCase()+" · "+candles.length+" candles · "+(selected==="XAUTUSDT"?"Binance spot":"Binance futures")+" REST "+new Date().toLocaleTimeString();
  }catch(e){$("chartInfo").textContent="Candle feed unavailable: "+e.message}
 }
 function drawChart(){const c=$("chart"),ctx=c.getContext("2d"),r=c.getBoundingClientRect(),dpr=window.devicePixelRatio||1;c.width=r.width*dpr;c.height=r.height*dpr;ctx.scale(dpr,dpr);const w=r.width,h=r.height;ctx.clearRect(0,0,w,h);if(!candles.length)return;const max=Math.max(...candles.map(x=>x.h)),min=Math.min(...candles.map(x=>x.l)),pad=(max-min)*.08||1,hi=max+pad,lo=min-pad,plotH=h-24,step=w/candles.length;ctx.strokeStyle="#1e3045";ctx.lineWidth=1;for(let i=0;i<5;i++){const y=10+i*(plotH/4);ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}candles.forEach((x,i)=>{const xx=i*step+step/2,scale=v=>10+(hi-v)/(hi-lo)*plotH,up=x.c>=x.o,col=up?"#27d99a":"#ff6f7e";ctx.strokeStyle=col;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(xx,scale(x.h));ctx.lineTo(xx,scale(x.l));ctx.stroke();const top=scale(Math.max(x.o,x.c)),bot=scale(Math.min(x.o,x.c));ctx.fillRect(xx-Math.max(1,step*.28),top,Math.max(2,step*.56),Math.max(1,bot-top))});ctx.fillStyle="#8da0b7";ctx.font="9px Arial";ctx.fillText(fmt(hi),4,9);ctx.fillText(fmt(lo),4,h-4);const last=candles[candles.length-1];ctx.fillStyle=last.c>=last.o?"#27d99a":"#ff6f7e";ctx.fillText(fmt(last.c),w-75,16)}
