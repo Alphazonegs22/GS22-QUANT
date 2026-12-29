@@ -1,31 +1,31 @@
-# GS22 QUANT — Combined Intelligence Engine (Phase 1)
+# GS22 QUANT — Institutional Market Intelligence Terminal
 
-This repository now contains the dashboard plus a separate Python API foundation for combined quantitative + order-flow research.
+A standalone browser dashboard for live public-market monitoring and evidence-first research.
 
-## API local run
-Python 3.12+
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.venv\\Scripts\\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --reload
-```
-Open http://127.0.0.1:8000/docs
+## Current dashboard
 
-## Endpoints
-- GET /api/health
-- GET /api/assets
-- GET /api/analyze/BTC (also ETH, SOL, XAUT)
+Open `index.html` in a browser or publish the repository with GitHub Pages.
 
-## Data and method (current prototype)
-- Binance USD-M public REST: 1m/15m/1h candles, depth, aggregate trades, funding, open interest.
-- XAUT attempts Binance USD-M, then Bybit linear candles. Other XAUT flow/derivatives feeds may be unavailable.
-- EMA 9/21, RSI 14, MACD histogram, ATR%, volume z-score.
-- Top-of-book depth imbalance, taker buy/sell delta and a top-5%-notional large-trade proxy.
-- Weighted multi-timeframe score (1m 20%, 15m 35%, 1h 45%) blended with flow, funding and OI change.
+### Live public data
+- Binance USD-M Futures public REST endpoints: 24-hour tickers, klines, open interest, premium/funding, order book depth and aggregate trades.
+- Chart intervals: 3m, 15m, 1h, 1d and 1w.
+- Five-timeframe alignment table based on the latest six candles.
+- Global news discovery via the public GDELT DOC API, refreshed periodically.
+- News keyword, price-move, funding and visible order-book imbalance alerts.
+- Browser notifications require the user to grant permission.
 
-## Important limitations
-This is an early research prototype, NOT institutional-grade or a validated predictive model. The UP/DOWN/SIDEWAYS percentages are normalized heuristic scores, not calibrated probabilities. Large trades are not proof of whale identity; public order books cannot identify institutions or hidden orders. Exchange coverage is not yet all instruments or all venues. News, macro feeds, liquidation stream, historical backtesting, model calibration, alerting and VPS deployment are later phases. No orders are placed and no exchange API keys are requested.
+### Source monitor and limitations
+The dashboard lists Glassnode, CoinGlass, Investing.com, Bloomberg, LSEG Workspace, Kpler and S&P Global Commodity Insights / Platts as separate source connectors with official links and access requirements.
 
-Never expose API secrets in frontend code or commit them to this repository.
+These institutional sources are **not connected** in this release. Glassnode, CoinGlass, Bloomberg, LSEG, Kpler and Platts require suitable API access, subscriptions or entitlements. Investing.com is not scraped. Macro, commodity benchmarks, shipping flows, licensed news terminals and liquidation feeds are not represented with invented values. They remain marked as requiring an authorized feed.
+
+### Important research limitations
+- Public exchange order-book depth is not hidden liquidity and cannot identify institutions.
+- The five-timeframe alignment is a descriptive candle/volume summary, not a calibrated AI prediction.
+- News keyword classification is not causal attribution or sentiment verification.
+- Alerts run only while the browser tab is open.
+- API availability, rate limits, geographic access and CORS policies may affect live feeds.
+- No trading orders are placed; no exchange API keys are requested.
+
+## Safety
+Never put API secrets in frontend code or commit them to this repository. Any future licensed provider integration should use a backend service and server-side secret storage.
