@@ -67,7 +67,7 @@ function sourceUI(){
  const rows=[["Binance public market data","LIVE · REST + WebSocket","green","https://www.binance.com"],["TradingView macro charts","EMBEDDED · third-party chart widgets","green","https://www.tradingview.com/widget/"],["GDELT global news","PUBLIC NEWS DISCOVERY","green","https://www.gdeltproject.org/"],...providers.map((p,i)=>[p[0],i===2?"WEBSITE LINK · NO OFFICIAL PUBLIC API USED":"LICENSE / API ACCESS REQUIRED","amber",p[2]])];
  $("sourceList").innerHTML=rows.map(p=>'<div class="source"><div><b>'+p[0]+'</b><small class="'+p[2]+'">'+p[1]+'</small></div><a class="badge off" href="'+p[3]+'" target="_blank" rel="noopener">OPEN</a></div>').join("");
 }
-function universeUI(){$("universe").innerHTML=[["Crypto futures","LIVE · Binance"],["On-chain","CONNECTOR REQUIRED"],["Derivatives","PARTIAL · Binance"],["Macro rates","CONNECTOR REQUIRED"],["Energy & metals","CONNECTOR REQUIRED"],["Shipping & physical flows","CONNECTOR REQUIRED"]].map((x,i)=>'<div class="item"><b>'+x[0]+'</b><small>'+x[1]+'</small></div>').join("")}
+function universeUI(){$("universe").innerHTML=[["Crypto futures","LIVE · Binance"],["Precious metals","XAU · XAG futures + XAUT spot"],["Energy futures","WTI · Brent · Natural gas (if listed)"],["Derivatives","OI · funding · order book"],["Macro rates","TradingView embedded charts"],["On-chain & shipping","Licensed connectors required"]].map((x,i)=>'<div class="item"><b>'+x[0]+'</b><small>'+x[1]+'</small></div>').join("")}
 function alertMsg(title,detail,key){if(seenAlerts.has(key))return;seenAlerts.add(key);const el=$("alertFeed");if(el.querySelector(".muted"))el.innerHTML="";const div=document.createElement("div");div.className="item";div.innerHTML="<b>"+title+"</b><small>"+detail+" · "+new Date().toLocaleTimeString()+"</small>";el.prepend(div);while(el.children.length>8)el.lastChild.remove();if(Notification.permission==="granted")new Notification("GS22 QUANT · "+title,{body:detail})}
 async function getJSON(url){const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw Error("HTTP "+r.status);return r.json()}
 
@@ -79,6 +79,50 @@ function connectLiveSocket(){
  liveSocket.onopen=()=>{$("marketStatus").textContent="BINANCE STREAM LIVE";$("marketLed").style.background="var(--green)"};
  liveSocket.onmessage=e=>{try{const msg=JSON.parse(e.data),d=msg.data;if(d.k){const k=d.k,b={t:k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,qv:+(k.q||0),taker:+(k.Q||0),closeTime:k.T};const ix=candles.findIndex(x=>x.t===b.t);if(ix>=0)candles[ix]=b;else{candles.push(b);if(candles.length>100)candles.shift()}drawChart();renderForecast();$("chartInfo").textContent=selected+" · "+interval.toUpperCase()+" · LIVE candle · "+new Date(d.E).toLocaleTimeString();if(spot)$("assetPrice").textContent="$"+fmt(b.c)}if(d.p){$("assetPrice").textContent="$"+fmt(+d.p);$("assetFeed").textContent="Binance live mark-price stream"}}catch(err){}};
  liveSocket.onerror=()=>{$("assetFeed").textContent="WebSocket unavailable · REST fallback"};
+}
+
+function analyzeBars(bars){
+ const done=bars.length>1?bars.slice(0,-1):bars;
+ if(done.length<15)return {state:"WAIT",bias:50,move:0,volRatio:1,atr:0,reason:"Waiting for enough completed candles."};
+ const last=done[done.length-1],first=done[done.length-6],prev=done.slice(-12,-6),recent=done.slice(-3);
+ const move=(last.c/first.o-1)*100,avgRange=done.slice(-15).reduce((a,x)=>a+(x.h-x.l),0)/15;
+ const atr=avgRange/last.c*100,volAvg=done.slice(-11,-1).reduce((a,x)=>a+x.v,0)/10,volRatio=last.v/(volAvg||1);
+ const hi=Math.max(...recent.map(x=>x.h)),lo=Math.min(...recent.map(x=>x.l)),pHi=Math.max(...prev.map(x=>x.h)),pLo=Math.min(...prev.map(x=>x.l));
+ const hh=hi>pHi,hl=lo>pLo,lh=hi<pHi,ll=lo<pLo,closePos=(last.c-last.l)/Math.max(1e-12,last.h-last.l),buyShare=last.qv?last.taker/last.qv:.5;
+ let score=Math.max(-1,Math.min(1,move/Math.max(.01,atr*2)))*32+(hh&&hl?16:lh&&ll?-16:0)+(closePos-.5)*24+(buyShare-.5)*32*Math.min(1,volRatio);
+ score=Math.max(-45,Math.min(45,score));
+ return {state:score>12?"BULLISH":score< -12?"BEARISH":"SIDEWAYS",bias:Math.round(50+score),move,volRatio,atr,reason:"6-candle move "+pct(move)+" · "+(hh&&hl?"higher highs/lows":lh&&ll?"lower highs/lows":"mixed structure")+" · volume "+volRatio.toFixed(2)+"x · taker-buy share "+(buyShare*100).toFixed(0)+"%."};
+}
+async function loadDerivatives(){
+ try{
+  if(selected==="XAUTUSDT"){
+   const [depth,trades]=await Promise.all([getJSON(SPOT_API+"/api/v3/depth?symbol=XAUTUSDT&limit=20"),getJSON(SPOT_API+"/api/v3/aggTrades?symbol=XAUTUSDT&limit=100")]);
+   const bid=depth.bids.reduce((a,x)=>a+(+x[0])*(+x[1]),0),ask=depth.asks.reduce((a,x)=>a+(+x[0])*(+x[1]),0),imb=(bid-ask)/(bid+ask||1)*100;
+   $("oiVal").textContent="Spot · N/A";$("fundVal").textContent="Spot · N/A";$("depthVal").textContent=pct(imb);$("takerVal").textContent=trades.filter(x=>!x.m).length+" buy / "+trades.filter(x=>x.m).length+" sell";$("analysis").textContent="XAUT spot instrument. Funding and futures open interest do not apply. Visible order-book imbalance "+pct(imb)+".";
+   return;
+  }
+  const [oi,fr,depth,trades]=await Promise.all([getJSON(API+"/fapi/v1/openInterest?symbol="+selected),getJSON(API+"/fapi/v1/premiumIndex?symbol="+selected),getJSON(API+"/fapi/v1/depth?symbol="+selected+"&limit=20"),getJSON(API+"/fapi/v1/aggTrades?symbol="+selected+"&limit=100")]);
+  const bid=depth.bids.reduce((a,x)=>a+(+x[0])*(+x[1]),0),ask=depth.asks.reduce((a,x)=>a+(+x[0])*(+x[1]),0),imb=(bid-ask)/(bid+ask||1)*100,rate=+fr.lastFundingRate*100;
+  $("oiVal").textContent=short(+oi.openInterest);$("fundVal").textContent=rate.toFixed(4)+"%";$("depthVal").textContent=pct(imb);$("takerVal").textContent=trades.filter(x=>!x.m).length+" buy / "+trades.filter(x=>x.m).length+" sell";
+  $("analysis").textContent="Funding "+rate.toFixed(4)+"% · top-20 order-book imbalance "+pct(imb)+" · "+trades.length+" recent aggregate trades. Public exchange data only; not institutional positioning.";
+  if(Math.abs(imb)>=+$("liqThreshold").value)alertMsg("Liquidity imbalance · "+selected,pct(imb)+" visible order-book skew","liq:"+selected+":"+Math.sign(imb)+":"+Math.floor(Math.abs(imb)/+$("liqThreshold").value));
+  if(Math.abs(rate)>=+$("fundThreshold").value)alertMsg("Funding anomaly · "+selected,rate.toFixed(4)+"%","fund:"+selected+":"+Math.sign(rate));
+ }catch(e){$("oiVal").textContent="N/A";$("fundVal").textContent="N/A";$("depthVal").textContent="Feed unavailable";$("takerVal").textContent="Feed unavailable";$("analysis").textContent="Derivatives feed unavailable for "+selected+": "+e.message}
+}
+async function loadTickers(){
+ const all=await getJSON(API+"/fapi/v1/ticker/24hr"),map=new Map(all.map(x=>[x.symbol,x]));
+ let spot=null;try{spot=await getJSON(SPOT_API+"/api/v3/ticker/24hr?symbol=XAUTUSDT")}catch(e){}
+ const btc=map.get("BTCUSDT"),eth=map.get("ETHUSDT");
+ if(!btc||!eth)throw Error("BTC/ETH public futures feed unavailable");
+ $("btcPrice").textContent="$"+fmt(+btc.lastPrice);$("ethPrice").textContent="$"+fmt(+eth.lastPrice);
+ $("btcMove").textContent=pct(+btc.priceChangePercent)+" · 24H";$("ethMove").textContent=pct(+eth.priceChangePercent)+" · 24H";
+ $("btcMove").className=+btc.priceChangePercent>=0?"green":"red";$("ethMove").className=+eth.priceChangePercent>=0?"green":"red";$("btcVol").textContent="$"+short(+btc.quoteVolume);
+ $("ticker").innerHTML=symbols.map(sym=>{const x=map.get(sym);return x?'<span class="tick"><b>'+sym.replace("USDT","")+'</b> $'+fmt(+x.lastPrice)+' <span class="'+(+x.priceChangePercent>=0?"green":"red")+'">'+pct(+x.priceChangePercent)+'</span></span>':""}).join("");
+ $("marketTable").innerHTML=symbols.map(sym=>map.get(sym)).filter(Boolean).map(x=>'<tr><td><b>'+x.symbol.replace("USDT","")+'</b> / USDT PERP</td><td class="right">$'+fmt(+x.lastPrice)+'</td><td class="right '+(+x.priceChangePercent>=0?"green":"red")+'">'+pct(+x.priceChangePercent)+'</td><td class="right">$'+short(+x.quoteVolume)+'</td><td class="right">See selected</td></tr>').join("")+(spot?'<tr><td><b>XAUT</b> / USDT SPOT</td><td class="right">$'+fmt(+spot.lastPrice)+'</td><td class="right '+(+spot.priceChangePercent>=0?"green":"red")+'">'+pct(+spot.priceChangePercent)+'</td><td class="right">$'+short(+spot.quoteVolume)+'</td><td class="right">Spot · N/A</td></tr>':"");
+ const active=selected==="XAUTUSDT"?spot:map.get(selected);
+ if(active){$("assetPrice").textContent="$"+fmt(+active.lastPrice);$("assetChange").textContent=pct(+active.priceChangePercent)+" · 24H change · Volume $"+short(+(active.quoteVolume||0));$("assetChange").className="change "+(+active.priceChangePercent>=0?"green":"red");$("assetFeed").textContent=selected==="XAUTUSDT"?"Binance spot · XAUT/USDT":"Binance USD-M futures · "+selected}
+ $("marketStatus").textContent="BINANCE REST LIVE";$("marketLed").style.background="var(--green)";$("qExchange").textContent="LIVE";$("qExchange").className="green";$("lastRefresh").textContent=new Date().toLocaleTimeString();
+ await Promise.all([loadDerivatives(),loadCandles(),loadMtf()]);
 }
 function renderForecast(){
  if(!candles.length)return;
